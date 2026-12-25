@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Nova3D</title>
+<meta name="claude:search" content="Nova3D es un editor 3D táctil parecido a Blender. Permite añadir figuras, mover, rotar, escalar y extruir caras desde el teléfono.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#e8eaf2;--panel:#fff;--ink:#1c2033;--line:#c9cde0;--on:#4b3fd6;--onink:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#232638;--panel:#2e324a;--ink:#eef0fa;--line:#454a68;--on:#8f85ff;--onink:#14122b}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#232638;--panel:#2e324a;--ink:#eef0fa;--line:#454a68;--on:#8f85ff;--onink:#14122b}
+*{box-sizing:inherit}html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+.row{display:flex;gap:6px;padding:6px;overflow-x:auto;background:var(--panel);flex:none}
+button,input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:10px;min-height:42px;padding:0 12px;white-space:nowrap;flex:none}
+button.on{background:var(--on);border-color:var(--on);color:var(--onink)}
+#view{flex:1;min-height:0;touch-action:none;position:relative}canvas{display:block;position:absolute}
+#sheet{max-height:35%;flex-wrap:wrap;overflow-y:auto}#sheet:empty{display:none}
+b{margin-right:auto;align-self:center;font-size:18px}
+</style></head><body>
+<div class="row"><b>Nova3D</b><button id="undo">Deshacer</button><button id="redo">Rehacer</button><button id="mode">Objeto</button></div>
+<div id="view"></div>
+<div class="row" id="sheet"></div>
+<div class="row" id="opts"></div>
+<div class="row" id="tools"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),V=(...a)=>new THREE.Vector3(...a);
+const view=$('view'),R=new THREE.WebGLRenderer({antialias:true,alpha:true});
+R.setPixelRatio(Math.min(devicePixelRatio,1.5));view.appendChild(R.domElement);
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(50,1,.1,500),group=new THREE.Group();
+const sun=new THREE.DirectionalLight(0xffffff,.7);sun.position.set(4,8,5);
+scene.add(group,sun,new THREE.HemisphereLight(0xffffff,0x444466,.6),new THREE.GridHelper(20,20,0x8f85ff,0x777c99),new THREE.AxesHelper(3));
+
+// --- primitivas: vértices + caras poligonales ---
+function lathe(profile,n){const v=[],f=[],rings=[];
+ for(const[r,y]of profile){const ring=[];if(r===0){ring.push(v.push([0,y,0])-1)}else for(let i=0;i<n;i++){const a=i/n*Math.PI*2;ring.push(v.push([r*Math.cos(a),y,r*Math.sin(a)])-1)}rings.push(ring)}
+ for(let k=0;k<rings.length-1;k++){const a=rings[k],b=rings[k+1];for(let i=0;i<n;i++){const j=(i+1)%n,q=[a[i%a.length],b[i%b.length],b[j%b.length],a[j%a.length]];f.push([...new Set(q)])}}
+ if(rings[0].length>1)f.push([...rings[0]]);const t=rings[rings.length-1];if(t.length>1)f.push([...t].reverse());return{v,f}}
+const PRIM={
+ Cubo:()=>({v:[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]],f:[[0,3,2,1],[4,5,6,7],[0,1,5,4],[3,7,6,2],[0,4,7,3],[1,2,6,5]]}),
+ Plano:()=>({v:[[-1,0,-1],[-1,0,1],[1,0,1],[1,0,-1]],f:[[0,1,2,3]]}),
+ Cilindro:()=>lathe([[1,-1],[1,1]],20),
+ Cono:()=>lathe([[1,-1],[0,1]],20),
+ Esfera:()=>lathe(Array.from({length:11},(_,i)=>i==0?[0,-1]:i==10?[0,1]:[Math.sin(i*Math.PI/10),-Math.cos(i*Math.PI/10)]),16)};
+
+let S={objs:[],n:0},sel=-1,edit=false,sub='Caras',picked=new Set(),tool='Ver',axis=null,open='',undo=[],redo=[],meshes=[];
+function make(type){const o={...PRIM[type](),name:type+' '+(++S.n),p:[0,1,0],q:[0,0,0,1],s:[1,1,1],c:'#b4b8cc'};S.objs.push(o);sel=S.objs.length-1;picked.clear()}
+const snap=()=>JSON.stringify(S);
+function push(before){undo.push(before);if(undo.length>40)undo.shift();redo=[]}
+function act(fn){const b=snap();fn();push(b);done()}
+function done(){build();ui();try{localStorage.setItem('nova3d',snap())}catch(e){}}
+function restore(from,to){if(!from.length)return;to.push(snap());S=JSON.parse(from.pop());sel=Math.min(sel,S.objs.length-1);picked.clear();done()}
+
+function verts(){const o=S.objs[sel],s=new Set();if(!o)return s;for(const i of picked)sub=='Caras'?(o.f[i]||[]).forEach(k=>s.add(k)):s.add(i);return s}
+function build(){
+ group.traverse(m=>{m.geometry&&m.geometry.dispose();m.material&&m.material.dispose()});group.clear();
+ meshes=S.objs.map((o,i)=>{
+  const pos=[],col=[],map=[],lines=[],base=new THREE.Color(o.c),hi=new THREE.Color(0xff9f1c);
+  o.f.forEach((f,fi)=>{const c=edit&&i==sel&&sub=='Caras'&&picked.has(fi)?hi:base;
+   for(let k=1;k<f.length-1;k++){for(const x of[f[0],f[k],f[k+1]]){pos.push(...o.v[x]);col.push(c.r,c.g,c.b)}map.push(fi)}
+   f.forEach((x,k)=>lines.push(...o.v[x],...o.v[f[(k+1)%f.length]]))});
+  const geo=(a)=>new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(a,3));
+  const g=geo(pos);g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));g.computeVertexNormals();
+  const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({vertexColors:true,flatShading:true,side:2,polygonOffset:true,polygonOffsetFactor:1}));
+  m.position.fromArray(o.p);m.quaternion.fromArray(o.q);m.scale.fromArray(o.s);m.userData={i,map};
+  if(i==sel)m.add(new THREE.LineSegments(geo(lines),new THREE.LineBasicMaterial({color:edit?0x111122:0xff9f1c})));
+  if(i==sel&&edit&&sub=='Puntos'){const c=[];o.v.forEach((p,k)=>{const h=picked.has(k)?hi:new THREE.Color(0x111122);c.push(h.r,h.g,h.b)});
+   const pg=geo(o.v.flat());pg.setAttribute('color',new THREE.Float32BufferAttribute(c,3));
+   m.add(new THREE.Points(pg,new THREE.PointsMaterial({size:10,sizeAttenuation:false,vertexColors:true})))}
+  group.add(m);return m});
+ draw()}
+
+// --- cámara: solo se dibuja cuando algo cambia ---
+let yaw=.8,pitch=.5,dist=11,target=V(0,.5,0);
+function draw(){cam.position.set(Math.cos(pitch)*Math.sin(yaw),Math.sin(pitch),Math.cos(pitch)*Math.cos(yaw)).multiplyScalar(dist).add(target);cam.lookAt(target);R.render(scene,cam)}
+new ResizeObserver(()=>{const w=view.clientWidth,h=view.clientHeight;R.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix();draw()}).observe(view);
+
+function tap(x,y){
+ const w=view.clientWidth,h=view.clientHeight,o=S.objs[sel];
+ if(edit&&sub=='Puntos'){let best=-1,d=30;o.v.forEach((p,k)=>{const s=meshes[sel].localToWorld(V(...p)).project(cam),e=Math.hypot((s.x+1)*w/2-x,(1-s.y)*h/2-y);if(e<d){d=e;best=k}});
+  if(best<0)picked.clear();else picked.has(best)?picked.delete(best):picked.add(best)}
+ else{const ray=new THREE.Raycaster();ray.setFromCamera({x:x/w*2-1,y:1-y/h*2},cam);
+  const hit=ray.intersectObjects(edit?[meshes[sel]]:meshes,false)[0];
+  if(edit){if(!hit)picked.clear();else{const f=hit.object.userData.map[hit.faceIndex];picked.has(f)?picked.delete(f):picked.add(f)}}
+  else sel=hit?hit.object.userData.i:-1}
+ build();ui()}
+
+function transform(dx,dy){
+ const o=S.objs[sel],m=meshes[sel];if(!o)return;const ids=[...verts()];if(edit&&!ids.length)return;
+ m.updateMatrixWorld(true);
+ const pivot=edit?ids.reduce((a,k)=>a.add(m.localToWorld(V(...o.v[k]))),V()).divideScalar(ids.length):V(...o.p);
+ const ax=axis?V(+(axis=='X'),+(axis=='Y'),+(axis=='Z')):null;
+ let d=V(),q=new THREE.Quaternion(),s=V(1,1,1);
+ if(tool=='Mover'){const k=dist*.93/view.clientHeight;d.setFromMatrixColumn(cam.matrix,0).multiplyScalar(dx*k).addScaledVector(V().setFromMatrixColumn(cam.matrix,1),-dy*k);
+  if(ax){const a=pivot.clone().project(cam),b=pivot.clone().add(ax).project(cam),u=new THREE.Vector2((b.x-a.x)*view.clientWidth,(a.y-b.y)*view.clientHeight).normalize();d=ax.clone().multiplyScalar((dx*u.x+dy*u.y)*k)}}
+ if(tool=='Rotar')q.setFromAxisAngle(ax||V().setFromMatrixColumn(cam.matrix,2),(dx-dy)*.01);
+ if(tool=='Escalar'){const f=Math.exp((dx-dy)*.007);ax?s.set(axis=='X'?f:1,axis=='Y'?f:1,axis=='Z'?f:1):s.set(f,f,f)}
+ if(edit)for(const k of ids){const p=m.localToWorld(V(...o.v[k])).sub(pivot).multiply(s).applyQuaternion(q).add(pivot).add(d);o.v[k]=m.worldToLocal(p).toArray()}
+ else{o.p=V(...o.p).add(d).toArray();o.q=q.multiply(new THREE.Quaternion(...o.q)).toArray();o.s=V(...o.s).multiply(s).toArray()}
+ build()}
+
+// --- gestos táctiles ---
+const fingers=new Map();let moved=0,before=null,multi=false;
+view.onpointerdown=e=>{view.setPointerCapture(e.pointerId);if(!fingers.size){moved=0;multi=false;before=null}else multi=true;fingers.set(e.pointerId,[e.clientX,e.clientY])};
+view.onpointermove=e=>{const prev=fingers.get(e.pointerId);if(!prev)return;const dx=e.clientX-prev[0],dy=e.clientY-prev[1];
+ if(fingers.size>1){const other=[...fingers].find(a=>a[0]!=e.pointerId)[1];
+  dist=Math.max(2,Math.min(60,dist*Math.hypot(prev[0]-other[0],prev[1]-other[1])/Math.max(1,Math.hypot(e.clientX-other[0],e.clientY-other[1]))));
+  const k=dist/view.clientHeight/2;target.addScaledVector(V().setFromMatrixColumn(cam.matrix,0),-dx*k).addScaledVector(V().setFromMatrixColumn(cam.matrix,1),dy*k);draw()}
+ else if(!multi){moved+=Math.abs(dx)+Math.abs(dy);if(moved<8)return;
+  if(tool!='Ver'&&S.objs[sel]){before=before||snap();transform(dx,dy)}else{yaw-=dx*.008;pitch=Math.max(-1.5,Math.min(1.5,pitch+dy*.008));draw()}}
+ fingers.set(e.pointerId,[e.clientX,e.clientY])};
+view.onpointerup=view.onpointercancel=e=>{fingers.delete(e.pointerId);if(fingers.size)return;
+ if(before){push(before);done()}else if(!multi&&moved<8&&e.type=='pointerup'){const r=view.getBoundingClientRect();tap(e.clientX-r.left,e.clientY-r.top)}};
+
+function extrude(){const o=S.objs[sel];if(sub!='Caras'||!picked.size)return;act(()=>{
+ const faces=[...picked],edges={},copy={};
+ faces.forEach(i=>o.f[i].forEach((a,k)=>{const b=o.f[i][(k+1)%o.f[i].length];edges[a+'_'+b]=[a,b]}));
+ const n=V();faces.forEach(i=>{const[a,b,c]=o.f[i].map(k=>V(...o.v[k]));n.add(b.sub(a).cross(c.sub(a)).normalize())});n.normalize().multiplyScalar(.5);
+ verts().forEach(k=>copy[k]=o.v.push(V(...o.v[k]).add(n).toArray())-1);
+ Object.values(edges).forEach(([a,b])=>{if(!edges[b+'_'+a])o.f.push([a,b,copy[b],copy[a]])});
+ faces.forEach(i=>o.f[i]=o.f[i].map(k=>copy[k]))})}
+
+function btn(box,label,fn,on){const b=document.createElement('button');b.textContent=label;b.onclick=fn;if(on)b.className='on';$(box).appendChild(b);return b}
+function ui(){
+ ['tools','opts','sheet'].forEach(i=>$(i).textContent='');
+ $('mode').textContent=edit?'Edición':'Objeto';$('mode').className=edit?'on':'';
+ for(const t of['Ver','Mover','Rotar','Escalar'])btn('tools',t,()=>{tool=t;ui()},tool==t);
+ for(const a of['X','Y','Z'])btn('tools',a,()=>{axis=axis==a?null:a;ui()},axis==a);
+ if(edit){for(const t of['Caras','Puntos'])btn('opts',t,()=>{sub=t;picked.clear();build();ui()},sub==t);btn('opts','Extruir',extrude)}
+ else{for(const[t,l]of[['add','Añadir'],['list','Objetos'],['color','Color']])btn('opts',l,()=>{open=open==t?'':t;ui()},open==t);
+  btn('opts','Duplicar',()=>S.objs[sel]&&act(()=>{const c=JSON.parse(JSON.stringify(S.objs[sel]));c.name+=' copia';c.p[0]+=2.5;sel=S.objs.push(c)-1}));
+  btn('opts','Borrar',()=>S.objs[sel]&&act(()=>{S.objs.splice(sel,1);sel=-1}));
+  if(open=='add')for(const t in PRIM)btn('sheet',t,()=>{open='';act(()=>make(t))});
+  if(open=='list')S.objs.forEach((o,i)=>btn('sheet',o.name,()=>{sel=i;build();ui()},i==sel));
+  if(open=='color')for(const c of['#b4b8cc','#e5484d','#f5a524','#30a46c','#3b82f6','#8f85ff']){const b=btn('sheet',' ',()=>S.objs[sel]&&act(()=>S.objs[sel].c=c));b.style.background=c;b.style.width='42px';b.setAttribute('aria-label','Color '+c)}}}
+$('mode').onclick=()=>{if(!S.objs[sel])return;edit=!edit;picked.clear();open='';build();ui()};
+$('undo').onclick=()=>restore(undo,redo);$('redo').onclick=()=>restore(redo,undo);
+try{const d=JSON.parse(localStorage.getItem('nova3d'));if(d&&d.objs)S=d}catch(e){}
+if(!S.n)make('Cubo');else sel=S.objs.length-1;
+done();
+</script></body></html>
