@@ -2,28 +2,38 @@
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Nova3D</title>
-<meta name="claude:search" content="Nova3D es un editor 3D táctil parecido a Blender. Permite añadir figuras, mover, rotar, escalar y extruir caras desde el teléfono.">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#2e324a">
 <style>
 :root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#e8eaf2;--panel:#fff;--ink:#1c2033;--line:#c9cde0;--on:#4b3fd6;--onink:#fff}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#232638;--panel:#2e324a;--ink:#eef0fa;--line:#454a68;--on:#8f85ff;--onink:#14122b}}
-:root[data-theme=dark]{color-scheme:dark;--bg:#232638;--panel:#2e324a;--ink:#eef0fa;--line:#454a68;--on:#8f85ff;--onink:#14122b}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#232638;--panel:#2e324a;--ink:#eef0fa;--line:#454a68;--on:#8f85ff;--onink:#14122b}}
 *{box-sizing:inherit}html,body{height:100%;margin:0}
 body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
 .row{display:flex;gap:6px;padding:6px;overflow-x:auto;background:var(--panel);flex:none}
-button,input{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:10px;min-height:42px;padding:0 12px;white-space:nowrap;flex:none}
+button{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:10px;min-height:42px;padding:0 12px;white-space:nowrap;flex:none}
 button.on{background:var(--on);border-color:var(--on);color:var(--onink)}
 #view{flex:1;min-height:0;touch-action:none;position:relative}canvas{display:block;position:absolute}
 #sheet{max-height:35%;flex-wrap:wrap;overflow-y:auto}#sheet:empty{display:none}
 b{margin-right:auto;align-self:center;font-size:18px}
+#install[hidden]{display:none}
 </style></head><body>
-<div class="row"><b>Nova3D</b><button id="undo">Deshacer</button><button id="redo">Rehacer</button><button id="mode">Objeto</button></div>
+<div class="row"><b>Nova3D</b><button id="install" class="on" hidden>Instalar</button><button id="undo">Deshacer</button><button id="redo">Rehacer</button><button id="mode">Objeto</button></div>
 <div id="view"></div>
 <div class="row" id="sheet"></div>
 <div class="row" id="opts"></div>
 <div class="row" id="tools"></div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" crossorigin="anonymous"></script>
 <script>
 const $=i=>document.getElementById(i),V=(...a)=>new THREE.Vector3(...a);
+
+// --- instalación ---
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+let prompt_=null;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();prompt_=e;$('install').hidden=false});
+$('install').onclick=()=>{if(!prompt_)return;prompt_.prompt();prompt_=null;$('install').hidden=true};
+addEventListener('appinstalled',()=>$('install').hidden=true);
+
 const view=$('view'),R=new THREE.WebGLRenderer({antialias:true,alpha:true});
 R.setPixelRatio(Math.min(devicePixelRatio,1.5));view.appendChild(R.domElement);
 const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(50,1,.1,500),group=new THREE.Group();
